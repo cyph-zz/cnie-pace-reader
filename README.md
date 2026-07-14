@@ -1,5 +1,7 @@
 # cnie-pace-reader
 
+<img src="screenshot.png" width="400" alt="Capture d'ecran de l'IHM cnie-pace-reader">
+
 Lecteur PACE pour la carte d'identité française (CNIe) via Proxmark3 et OpenPACE — CLI et IHM, photo, MRZ, vérification d'intégrité.
 
 ⚠️ Usage réservé à des tests autorisés (ta propre carte, matériel dont tu es propriétaire, ou tests en environnement contrôlé).
