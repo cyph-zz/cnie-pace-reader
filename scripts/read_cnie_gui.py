@@ -11,6 +11,7 @@ Usage:
 
 from __future__ import annotations
 
+import argparse
 import glob
 import io
 import json
@@ -21,7 +22,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, ttk
 
-from PIL import Image, ImageTk
+from PIL import Image, ImageDraw, ImageTk
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -38,12 +39,91 @@ DG13_FID = bytes.fromhex("010D")
 DG14_FID = bytes.fromhex("010E")
 EF_SOD_FID = bytes.fromhex("011D")
 CSCA_CERT_PATH = Path(__file__).resolve().parent.parent / "certs" / "csca-france-eid.pem"
+DEMO_PHOTO_PATH = Path(__file__).resolve().parent.parent / "photo.png"
 PHOTO_WIDTH = 160
 
 
 def guess_port() -> str:
     candidates = sorted(glob.glob("/dev/tty.usbmodem*") + glob.glob("/dev/ttyACM*"))
     return candidates[0] if candidates else ""
+
+
+# Fictitious data for --demo mode (screenshots without exposing a real card).
+DEMO_RESULT = {
+    "surname": "DUPONT",
+    "given_names": "JEAN MARIE",
+    "date_of_birth": "800101",
+    "sex": "F",
+    "nationality": "FRA",
+    "document_number": "123456789",
+    "date_of_expiry": "300101",
+}
+DEMO_DG11 = {
+    "Nom complet (autre que MRZ)": "DUPONT<<JEAN<MARIE",
+    "Date de naissance complete": "19800101",
+    "Lieu de naissance": "PARIS<FRANCE",
+    "Adresse permanente": "<1 RUE EXEMPLE<<75000<PARIS<FRA<FRANCE",
+}
+DEMO_DG12 = {
+    "Autorite de delivrance": "PREFECTURE DE PARIS",
+    "Date de delivrance": "20240101",
+}
+DEMO_DG13 = {
+    "Tag 9F01": "170",
+    "Tag 9F07": "PARIS<FRANCE",
+}
+DEMO_DG14 = {
+    "Protocole 1": "PACE (OID 04007F00070202040204)",
+    "Protocole 2": "Chip Authentication (OID 04007F00070202030204)",
+}
+DEMO_AUTH = {
+    "Integrite DG1": "OK (integrite confirmee)",
+    "Integrite DG2": "OK (integrite confirmee)",
+    "Integrite DG11": "OK (integrite confirmee)",
+    "Empreinte du contenu signe": "OK",
+    "Signature du Document Signer": "OK",
+    "Certificat - sujet": "CN=DEMO-DS-01,OU=Document Signer,O=Gouv,C=FR",
+    "Certificat - emetteur": "CN=CSCA-FRANCE,O=Gouv,C=FR",
+    "Certificat - validite": "2024-01-01T00:00:00 -> 2034-01-01T00:00:00",
+    "Certificat - dans sa periode de validite": "oui",
+    "Chaine de confiance CSCA-FRANCE": "non testee (certificat CSCA absent localement)",
+}
+DEMO_LOG_LINES = [
+    "[DEMO] Donnees fictives - aucune carte reelle n'a ete lue.",
+    "Lecture de EF.CardAccess...",
+    "Protocole PACE detecte (OID 04007f00070202040204)",
+    "Etape 1/4 : nonce chiffre...",
+    "Etape 2/4 : mapping du generateur...",
+    "Etape 3/4 : accord de cle (ECDH)...",
+    "Etape 4/4 : authentification mutuelle...",
+    "PACE etabli, canal securise actif.",
+    "Selection de l'application eMRTD...",
+    "EF.COM lu (27 octets).",
+    "DG1 lu (95 octets).",
+    "DG2 lu (6663 octets).",
+    "DG11 lu (114 octets).",
+    "DG12 lu (23 octets).",
+    "DG13 lu (93 octets).",
+    "DG14 lu (406 octets).",
+    "EF.SOD lu (2338 octets).",
+    "Lecture terminee avec succes. [DEMO]",
+]
+
+
+def _demo_photo_bytes() -> bytes:
+    """Uses photo.png at the project root if present (not tracked by git - add
+    your own for nicer screenshots), otherwise falls back to a generic
+    placeholder silhouette generated on the fly."""
+    if DEMO_PHOTO_PATH.exists():
+        return DEMO_PHOTO_PATH.read_bytes()
+    img = Image.new("RGB", (300, 400), color=(210, 213, 218))
+    draw = ImageDraw.Draw(img)
+    draw.ellipse((95, 70, 205, 190), fill=(160, 163, 170))
+    draw.ellipse((50, 220, 250, 430), fill=(160, 163, 170))
+    draw.text((100, 195), "DEMO", fill=(90, 92, 98))
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG")
+    return buf.getvalue()
 
 
 class CnieReaderApp:
@@ -92,10 +172,13 @@ class CnieReaderApp:
         root.rowconfigure(3, weight=1)
 
         identity_tab = ttk.Frame(self.notebook, padding=5)
-        self.notebook.add(identity_tab, text="Identite (DG1/DG2)")
+        self.notebook.add(identity_tab, text="DG1/DG2")
+        ttk.Label(identity_tab, text="Identite", font=("TkDefaultFont", 15, "bold")).grid(
+            row=0, column=0, columnspan=2, sticky="w", pady=(0, 5)
+        )
 
         fields_frame = ttk.Frame(identity_tab)
-        fields_frame.grid(row=0, column=0, sticky="nw")
+        fields_frame.grid(row=1, column=0, sticky="nw")
         self.result_labels: dict[str, tk.StringVar] = {}
         fields = [
             ("surname", "Nom"),
@@ -116,18 +199,18 @@ class CnieReaderApp:
 
         self.photo_image: ImageTk.PhotoImage | None = None
         self.photo_label = ttk.Label(identity_tab)
-        self.photo_label.grid(row=0, column=1, sticky="ne", padx=15)
+        self.photo_label.grid(row=1, column=1, sticky="ne", padx=15)
 
         self.dg_texts: dict[str, tk.Text] = {}
-        for key, title in [
-            ("dg11", "DG11 - Details personnels additionnels"),
-            ("dg12", "DG12 - Details du document additionnels"),
-            ("dg13", "DG13 - Details optionnels (national)"),
-            ("dg3", "DG3 - Empreintes"),
-            ("dg14", "DG14 - Options de securite"),
-            ("auth", "Authentification (EF.SOD)"),
+        for key, tab_title, heading in [
+            ("dg11", "DG11", "Details personnels additionnels"),
+            ("dg12", "DG12", "Details du document additionnels"),
+            ("dg13", "DG13", "Details optionnels (national)"),
+            ("dg3", "DG3", "Empreintes"),
+            ("dg14", "DG14", "Options de securite"),
+            ("auth", "EF.SOD", "Authentification"),
         ]:
-            self.dg_texts[key] = self._add_text_tab(title)
+            self.dg_texts[key] = self._add_text_tab(tab_title, heading)
 
         self.last_photo_bytes: bytes | None = None
         self.last_export_data: dict = {}
@@ -136,13 +219,16 @@ class CnieReaderApp:
         self.root.bind("<Return>", lambda _event: self.start_read())
         self.root.after(100, self._poll_events)
 
-    def _add_text_tab(self, title: str) -> tk.Text:
+    def _add_text_tab(self, tab_title: str, heading: str) -> tk.Text:
         tab = ttk.Frame(self.notebook, padding=5)
-        self.notebook.add(tab, text=title)
+        self.notebook.add(tab, text=tab_title)
+        ttk.Label(tab, text=heading, font=("TkDefaultFont", 15, "bold")).grid(
+            row=0, column=0, sticky="w", pady=(0, 5)
+        )
         text = tk.Text(tab, height=12, width=70, state="disabled", wrap="word")
-        text.grid(row=0, column=0, sticky="nsew")
+        text.grid(row=1, column=0, sticky="nsew")
         tab.columnconfigure(0, weight=1)
-        tab.rowconfigure(0, weight=1)
+        tab.rowconfigure(1, weight=1)
         return text
 
     def _show_kv(self, text_widget: tk.Text, fields: dict[str, str], empty_message: str) -> None:
@@ -208,6 +294,21 @@ class CnieReaderApp:
             (out / "donnees.json").write_text(json.dumps(self.last_export_data, indent=2, ensure_ascii=False))
 
         self._log(f"Exporte vers {out}")
+
+    def load_demo_data(self) -> None:
+        """Fills the window with fictitious data (--demo) - no card involved,
+        safe to screenshot and share publicly."""
+        self.root.title("Lecteur CNIe (PACE) - DEMO (donnees fictives)")
+        for line in DEMO_LOG_LINES:
+            self.events.put(("log", line))
+        self.events.put(("result", DEMO_RESULT))
+        self.events.put(("photo", _demo_photo_bytes()))
+        self.events.put(("dg11", DEMO_DG11))
+        self.events.put(("dg12", DEMO_DG12))
+        self.events.put(("dg13", DEMO_DG13))
+        self.events.put(("dg14", DEMO_DG14))
+        self.events.put(("auth", DEMO_AUTH))
+        self.events.put(("done", None))
 
     @staticmethod
     def _check_passive_auth(sod_raw: bytes, dg_raw: dict[int, bytes]) -> dict[str, str]:
@@ -347,8 +448,17 @@ class CnieReaderApp:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--demo", action="store_true",
+        help="Remplit la fenetre avec des donnees fictives (aucune carte lue) - pour captures d'ecran a partager.",
+    )
+    args = parser.parse_args()
+
     root = tk.Tk()
-    CnieReaderApp(root)
+    app = CnieReaderApp(root)
+    if args.demo:
+        app.load_demo_data()
     root.mainloop()
     return 0
 
